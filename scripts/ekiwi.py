@@ -115,9 +115,9 @@ def vehiculos_invers():
 SQL_VEHICULOS = """
 select c.id::text, c.licenseplate, coalesce(cc.name, c.model), c.model, c.vehicle_type,
        c.latitude, c.longitude, c.fuel_level, (coalesce(c.inuse, false) or c.active_reservation is not null),
-       cc.zona
+       cc.zona, cc.zdata
 from cars c
-join lateral (select x.name, pl.name as zona from carconfigs x left join places pl on pl.id = x.home
+join lateral (select x.name, pl.name as zona, to_jsonb(pl)::text as zdata from carconfigs x left join places pl on pl.id = x.home
               where x.car = c.id and x.ispublished
                 and (x.deactivationdate is null or x.deactivationdate > now())
               order by x.isdefault desc nulls last limit 1) cc on true
@@ -136,7 +136,7 @@ def desde_db():
     out = []
     with conecta() as con, con.cursor() as cur:
         cur.execute(SQL_VEHICULOS)
-        for id_, mat, nombre, modelo, tipo, lat, lon, bat, en_uso, zona in cur.fetchall():
+        for id_, mat, nombre, modelo, tipo, lat, lon, bat, en_uso, zona, zdata in cur.fetchall():
             if re.search(r"\b(test|prueba)\b", nombre or "", re.I):
                 continue  # vehículos de prueba
             if bat is not None:
@@ -144,14 +144,32 @@ def desde_db():
             es_moto = re.search(r"moto|scooter|bike|silence|niu", f"{tipo} {modelo} {nombre}", re.I)
             out.append({"id": str(id_), "tipo": "moto" if es_moto else "coche", "nombre": nombre or "",
                         "lat": float(lat), "lon": float(lon),
-                        "bateria": None if bat is None else round(float(bat)), "enUso": bool(en_uso), "_zona": zona})
+                        "bateria": None if bat is None else round(float(bat)), "enUso": bool(en_uso), "_zona": zona, "_zc": coords_zona(zdata)})
     return fija_en_uso(out)
+
+
+def coords_zona(zdata):
+    """Coordenadas del lugar (zona) en TMF, si las trae: claves lat/lon o un texto 'lat, lon'."""
+    try:
+        z = json.loads(zdata) if zdata else {}
+    except ValueError:
+        return None
+    lat = num(busca(z, r"^lat(itude)?$"))
+    lon = num(busca(z, r"^(lon|lng|long(itude)?)$"))
+    if lat is None or lon is None:
+        for v in (z.values() if isinstance(z, dict) else []):
+            m = re.fullmatch(r"\s*\(?(-?\d{1,2}\.\d+)\s*[, ]\s*(-?\d{1,3}\.\d+)\)?\s*", str(v))
+            if m:
+                lat, lon = float(m.group(1)), float(m.group(2))
+                break
+    ok = lat is not None and lon is not None and 35 < lat < 45 and -10 < lon < 5
+    return (lat, lon) if ok else None
 
 
 def fija_en_uso(vs):
     """Un vehículo en uso no se geolocaliza: se deja en su zona habitual, que es donde están
     los demás vehículos libres de esa misma zona (media de sus posiciones). Sin ninguno libre
-    en su zona, no se muestra (no se inventan posiciones)."""
+    en su zona, no se muestra (no se inventan posiciones). Mejor opción: las coordenadas de la zona en TMF.."""
     libres = {}
     for v in vs:
         if not v["enUso"] and v["_zona"]:
@@ -160,12 +178,15 @@ def fija_en_uso(vs):
     for v in vs:
         if v["enUso"]:
             L = libres.get(v["_zona"])
-            if not L:
+            if v["_zc"]:
+                v["lat"], v["lon"] = v["_zc"]
+            elif L:
+                v["lat"] = sum(x["lat"] for x in L) / len(L)
+                v["lon"] = sum(x["lon"] for x in L) / len(L)
+            else:
                 continue
-            v["lat"] = sum(x["lat"] for x in L) / len(L)
-            v["lon"] = sum(x["lon"] for x in L) / len(L)
         v["lat"], v["lon"] = round(v["lat"], 6), round(v["lon"], 6)
-        v.pop("_zona", None)
+        v.pop("_zona", None); v.pop("_zc", None)
         res.append(v)
     return res
 
@@ -178,6 +199,10 @@ def diagnostico_db():
                        and table_name in ('cars', 'carconfigs') group by table_name""")
         for t, cols in cur.fetchall():
             print(t, "→", cols)
+    with conecta() as con, con.cursor() as cur:
+        cur.execute("select to_jsonb(p)::text from places p limit 1")
+        f = cur.fetchone()
+        print("places →", json.dumps(esquema(json.loads(f[0])), ensure_ascii=False) if f else "vacía")
     v = desde_db()
     print(len(v), "vehículos publicados con posición;", sum(1 for x in v if x["tipo"] == "moto"), "motos;",
           sum(1 for x in v if not x["enUso"]), "libres")
