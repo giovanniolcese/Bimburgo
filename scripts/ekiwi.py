@@ -114,9 +114,11 @@ def vehiculos_invers():
 
 SQL_VEHICULOS = """
 select c.id::text, c.licenseplate, coalesce(cc.name, c.model), c.model, c.vehicle_type,
-       c.latitude, c.longitude, c.fuel_level, (coalesce(c.inuse, false) or c.active_reservation is not null)
+       c.latitude, c.longitude, c.fuel_level, (coalesce(c.inuse, false) or c.active_reservation is not null),
+       cc.zona
 from cars c
-join lateral (select x.name from carconfigs x where x.car = c.id and x.ispublished
+join lateral (select x.name, pl.name as zona from carconfigs x left join places pl on pl.id = x.home
+              where x.car = c.id and x.ispublished
                 and (x.deactivationdate is null or x.deactivationdate > now())
               order by x.isdefault desc nulls last limit 1) cc on true
 where c.latitude is not null and c.longitude is not null
@@ -134,16 +136,38 @@ def desde_db():
     out = []
     with conecta() as con, con.cursor() as cur:
         cur.execute(SQL_VEHICULOS)
-        for id_, mat, nombre, modelo, tipo, lat, lon, bat, en_uso in cur.fetchall():
+        for id_, mat, nombre, modelo, tipo, lat, lon, bat, en_uso, zona in cur.fetchall():
             if re.search(r"\b(test|prueba)\b", nombre or "", re.I):
                 continue  # vehículos de prueba
             if bat is not None:
                 bat = min(100.0, bat * 100 if bat <= 1 else bat)
             es_moto = re.search(r"moto|scooter|bike|silence|niu", f"{tipo} {modelo} {nombre}", re.I)
             out.append({"id": str(id_), "tipo": "moto" if es_moto else "coche", "nombre": nombre or "",
-                        "lat": round(float(lat), 6), "lon": round(float(lon), 6),
-                        "bateria": None if bat is None else round(float(bat)), "enUso": bool(en_uso)})
-    return out
+                        "lat": float(lat), "lon": float(lon),
+                        "bateria": None if bat is None else round(float(bat)), "enUso": bool(en_uso), "_zona": zona})
+    return fija_en_uso(out)
+
+
+def fija_en_uso(vs):
+    """Un vehículo en uso no se geolocaliza: se deja en su zona habitual, que es donde están
+    los demás vehículos libres de esa misma zona (media de sus posiciones). Sin ninguno libre
+    en su zona, no se muestra (no se inventan posiciones)."""
+    libres = {}
+    for v in vs:
+        if not v["enUso"] and v["_zona"]:
+            libres.setdefault(v["_zona"], []).append(v)
+    res = []
+    for v in vs:
+        if v["enUso"]:
+            L = libres.get(v["_zona"])
+            if not L:
+                continue
+            v["lat"] = sum(x["lat"] for x in L) / len(L)
+            v["lon"] = sum(x["lon"] for x in L) / len(L)
+        v["lat"], v["lon"] = round(v["lat"], 6), round(v["lon"], 6)
+        v.pop("_zona", None)
+        res.append(v)
+    return res
 
 
 def diagnostico_db():
