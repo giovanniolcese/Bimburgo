@@ -2,9 +2,11 @@
 """Genera ekiwi.json (coches y motos de Ekiwi con posición, batería y si están libres).
 
 Fuentes:
-  - INVERS (API OneAPI, solo lectura): posición y batería de cada vehículo.
-  - TMF (réplica de lectura, opcional): reservas en curso, para saber si está en uso.
-    Solo se leen matrículas, nunca datos de personas.
+  - TMF (réplica de lectura): vehículos, su telemetría (posición y batería) y las
+    reservas en curso para saber si están en uso. Solo vehículos y matrículas,
+    nunca datos de personas.
+  - INVERS (API OneAPI, solo lectura), opcional: si hay EKIWI_INVERS_ID y
+    EKIWI_INVERS_SECRET, la posición y la batería salen de ahí.
 
 Variables de entorno (secretos de GitHub):
   EKIWI_INVERS_ID, EKIWI_INVERS_SECRET   client id y client secret de la API de INVERS
@@ -110,6 +112,53 @@ def vehiculos_invers():
     return vehs
 
 
+SQL_VEHICULOS = """
+select c.id::text as id, c.licenseplate as matricula, coalesce(cc.name, c.model) as nombre,
+       c.model as modelo, c.fuel_level as bateria, c.status::text as estado
+from cars c
+left join lateral (select x.name from carconfigs x where x.car = c.id
+                   order by x.ispublished desc nulls last, x.isdefault desc nulls last limit 1) cc on true
+"""
+
+
+def conecta():
+    import psycopg  # pip install "psycopg[binary]"
+    return psycopg.connect(os.environ["EKIWI_DB_URL"], sslmode="require", connect_timeout=20,
+                           options="-c default_transaction_read_only=on -c statement_timeout=20000")
+
+
+def vehiculos_db():
+    """Vehículos desde la réplica de TMF: posición y batería salen de la telemetría del propio coche."""
+    out = []
+    with conecta() as con, con.cursor() as cur:
+        cur.execute(SQL_VEHICULOS)
+        for id_, mat, nombre, modelo, bat, estado in cur.fetchall():
+            try:
+                e = json.loads(estado) if estado else {}
+            except ValueError:
+                e = {}
+            if not isinstance(e, (dict, list)):
+                e = {}
+            if bat is not None and busca(e, r"^(state_of_charge|soc|battery_?level|fuel_?level)$") is None:
+                e = {**e, "battery_level": float(bat)} if isinstance(e, dict) else {"battery_level": float(bat)}
+            out.append({"id": id_, "license_plate": mat, "custom_name": nombre, "model": modelo, "_estado": e})
+    return out
+
+
+def diagnostico_db():
+    """Columnas de las tablas de vehículos y estructura (sin valores) de la telemetría de un coche."""
+    with conecta() as con, con.cursor() as cur:
+        cur.execute("""select table_name, string_agg(column_name || ' (' || data_type || ')', ', ' order by ordinal_position)
+                       from information_schema.columns where table_schema = 'public'
+                       and table_name in ('cars', 'carconfigs') group by table_name""")
+        for t, cols in cur.fetchall():
+            print(t, "→", cols)
+    vs = vehiculos_db()
+    print(len(vs), "vehículos")
+    if vs:
+        print(json.dumps(esquema(vs[0]["_estado"]), indent=1, ensure_ascii=False))
+
+
 def ocupadas():
     """Matrículas con reserva en curso, o None si no hay base de datos configurada o falla."""
     url = os.environ.get("EKIWI_DB_URL")
@@ -137,6 +186,9 @@ def esquema(o):
 
 
 def main():
+    usa_invers = bool(os.environ.get("EKIWI_INVERS_ID"))
+    if "--diagnostico" in sys.argv and not usa_invers:
+        return diagnostico_db()
     if "--diagnostico" in sys.argv:
         vs = vehiculos_invers()
         print(len(vs), "vehículos")
@@ -144,7 +196,7 @@ def main():
             print(json.dumps(esquema(vs[0]), indent=1, ensure_ascii=False))
         return
     salida = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "ekiwi.json")
-    vs = vehiculos_invers()
+    vs = vehiculos_invers() if usa_invers else vehiculos_db()
     oc = ocupadas()
     out, sin_pos = [], 0
     for v in vs:
