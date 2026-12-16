@@ -149,21 +149,22 @@ def desde_db():
 
 
 def coords_zona(zdata):
-    """Coordenadas del lugar (zona) en TMF, si las trae: claves lat/lon o un texto 'lat, lon'."""
+    """Centro de la zona (lugar de TMF): media de los vértices de su geometría (WKT o GeoJSON)."""
     try:
         z = json.loads(zdata) if zdata else {}
     except ValueError:
         return None
-    lat = num(busca(z, r"^lat(itude)?$"))
-    lon = num(busca(z, r"^(lon|lng|long(itude)?)$"))
-    if lat is None or lon is None:
-        for v in (z.values() if isinstance(z, dict) else []):
-            m = re.fullmatch(r"\s*\(?(-?\d{1,2}\.\d+)\s*[, ]\s*(-?\d{1,3}\.\d+)\)?\s*", str(v))
-            if m:
-                lat, lon = float(m.group(1)), float(m.group(2))
-                break
-    ok = lat is not None and lon is not None and 35 < lat < 45 and -10 < lon < 5
-    return (lat, lon) if ok else None
+    g = z.get("geometry") if isinstance(z, dict) else None
+    pts = []
+    for a, b in re.findall(r"(-?\d+\.\d+)[ ,]+(-?\d+\.\d+)", str(g or "")):
+        a, b = float(a), float(b)
+        if 35 < a < 45 and -10 < b < 5:
+            pts.append((a, b))
+        elif 35 < b < 45 and -10 < a < 5:
+            pts.append((b, a))
+    if not pts:
+        return None
+    return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
 
 
 def fija_en_uso(vs):
