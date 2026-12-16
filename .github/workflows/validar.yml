@@ -1,0 +1,27 @@
+name: Validar modelos
+
+on:
+  pull_request:
+    paths:
+      - "municipios/**"
+
+permissions:
+  contents: read
+
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Modelos cambiados
+        id: cambios
+        run: |
+          git diff --name-only origin/${{ github.base_ref }}...HEAD -- municipios > cambios.txt
+          cat cambios.txt
+      - name: Comprobar
+        run: python3 scripts/validar.py $(cat cambios.txt)

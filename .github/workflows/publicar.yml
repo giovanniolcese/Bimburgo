@@ -1,0 +1,62 @@
+name: Publicar modelos
+
+# Al aprobar (merge en main), sube los modelos cambiados al servidor.
+# El visor los recoge de colabora/github/ (ver INTEGRACION.md).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "municipios/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publicar
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Comprobar todo
+        run: python3 scripts/validar.py
+      - name: Modelos cambiados
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            find municipios -mindepth 3 -maxdepth 3 -type d -path '*/modelos/*' > carpetas.txt
+          else
+            git diff --name-only HEAD~1 HEAD -- municipios | cut -d/ -f1-4 | sort -u > carpetas.txt
+          fi
+          cat carpetas.txt
+      - name: Instalar lftp
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp
+      - name: Subir por SFTP
+        env:
+          SFTP_HOST: ${{ secrets.SFTP_HOST }}
+          SFTP_USER: ${{ secrets.SFTP_USER }}
+          SFTP_PASS: ${{ secrets.SFTP_PASS }}
+          SFTP_RUTA: ${{ secrets.SFTP_RUTA }}   # p. ej. /www/bimburgo
+        run: |
+          set -e
+          echo "set sftp:auto-confirm yes; set net:max-retries 3; set net:timeout 30" > ordenes.lftp
+          while read -r c; do
+            [ -d "$c" ] || continue
+            mun=$(echo "$c" | cut -d/ -f2); rc=$(echo "$c" | cut -d/ -f4)
+            destino="$SFTP_RUTA/colabora/github/$mun/$rc"
+            echo "mkdir -p -f $destino" >> ordenes.lftp
+            echo "mirror -R --delete --verbose $c $destino" >> ordenes.lftp
+          done < carpetas.txt
+          # Aviso al visor: lista de lo publicado en esta pasada
+          date -u +%FT%TZ > publicado.txt; cat carpetas.txt >> publicado.txt
+          echo "put publicado.txt -o $SFTP_RUTA/colabora/github/ultimo.txt" >> ordenes.lftp
+          echo "bye" >> ordenes.lftp
+          lftp -u "$SFTP_USER","$SFTP_PASS" "sftp://$SFTP_HOST" -f ordenes.lftp
