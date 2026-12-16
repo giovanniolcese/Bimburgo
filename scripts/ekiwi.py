@@ -135,8 +135,10 @@ def desde_db():
     with conecta() as con, con.cursor() as cur:
         cur.execute(SQL_VEHICULOS)
         for id_, mat, nombre, modelo, tipo, lat, lon, bat, en_uso in cur.fetchall():
-            if bat is not None and bat <= 1:
-                bat *= 100
+            if re.search(r"\b(test|prueba)\b", nombre or "", re.I):
+                continue  # vehículos de prueba
+            if bat is not None:
+                bat = min(100.0, bat * 100 if bat <= 1 else bat)
             es_moto = re.search(r"moto|scooter|bike|silence|niu", f"{tipo} {modelo} {nombre}", re.I)
             out.append({"id": str(id_), "tipo": "moto" if es_moto else "coche", "nombre": nombre or "",
                         "lat": round(float(lat), 6), "lon": round(float(lon), 6),
