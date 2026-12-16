@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "7,37 * * * *"   # cada 30 minutos (minutos 7 y 37, para evitar la hora en punto)
   workflow_dispatch:
+    inputs:
+      diagnostico:
+        description: "Solo diagnóstico (no sube nada)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,8 +32,11 @@ jobs:
           EKIWI_INVERS_ID: ${{ secrets.EKIWI_INVERS_ID }}
           EKIWI_INVERS_SECRET: ${{ secrets.EKIWI_INVERS_SECRET }}
           EKIWI_DB_URL: ${{ secrets.EKIWI_DB_URL }}   # opcional: para saber si está en uso
-        run: python3 scripts/ekiwi.py salida/ekiwi.json
+        run: |
+          if [ "${{ inputs.diagnostico }}" = "true" ]; then python3 scripts/ekiwi.py --diagnostico; exit 0; fi
+          python3 scripts/ekiwi.py salida/ekiwi.json
       - name: Subir al servidor
+        if: ${{ !inputs.diagnostico }}
         env:
           SFTP_HOST: ${{ secrets.SFTP_HOST }}
           SFTP_USER: ${{ secrets.SFTP_USER }}
