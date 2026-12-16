@@ -113,11 +113,13 @@ def vehiculos_invers():
 
 
 SQL_VEHICULOS = """
-select c.id::text as id, c.licenseplate as matricula, coalesce(cc.name, c.model) as nombre,
-       c.model as modelo, c.fuel_level as bateria, c.status::text as estado
+select c.id::text, c.licenseplate, coalesce(cc.name, c.model), c.model, c.vehicle_type,
+       c.latitude, c.longitude, c.fuel_level, (coalesce(c.inuse, false) or c.active_reservation is not null)
 from cars c
-left join lateral (select x.name from carconfigs x where x.car = c.id
-                   order by x.ispublished desc nulls last, x.isdefault desc nulls last limit 1) cc on true
+join lateral (select x.name from carconfigs x where x.car = c.id and x.ispublished
+                and (x.deactivationdate is null or x.deactivationdate > now())
+              order by x.isdefault desc nulls last limit 1) cc on true
+where c.latitude is not null and c.longitude is not null
 """
 
 
@@ -127,36 +129,32 @@ def conecta():
                            options="-c default_transaction_read_only=on -c statement_timeout=20000")
 
 
-def vehiculos_db():
-    """Vehículos desde la réplica de TMF: posición y batería salen de la telemetría del propio coche."""
+def desde_db():
+    """Vehículos publicados, con su posición, batería y si están en uso (réplica de TMF)."""
     out = []
     with conecta() as con, con.cursor() as cur:
         cur.execute(SQL_VEHICULOS)
-        for id_, mat, nombre, modelo, bat, estado in cur.fetchall():
-            try:
-                e = json.loads(estado) if estado else {}
-            except ValueError:
-                e = {}
-            if not isinstance(e, (dict, list)):
-                e = {}
-            if bat is not None and busca(e, r"^(state_of_charge|soc|battery_?level|fuel_?level)$") is None:
-                e = {**e, "battery_level": float(bat)} if isinstance(e, dict) else {"battery_level": float(bat)}
-            out.append({"id": id_, "license_plate": mat, "custom_name": nombre, "model": modelo, "_estado": e})
+        for id_, mat, nombre, modelo, tipo, lat, lon, bat, en_uso in cur.fetchall():
+            if bat is not None and bat <= 1:
+                bat *= 100
+            es_moto = re.search(r"moto|scooter|bike|silence|niu", f"{tipo} {modelo} {nombre}", re.I)
+            out.append({"id": str(id_), "tipo": "moto" if es_moto else "coche", "nombre": nombre or "",
+                        "lat": round(float(lat), 6), "lon": round(float(lon), 6),
+                        "bateria": None if bat is None else round(float(bat)), "enUso": bool(en_uso)})
     return out
 
 
 def diagnostico_db():
-    """Columnas de las tablas de vehículos y estructura (sin valores) de la telemetría de un coche."""
+    """Columnas de cars/carconfigs y cuántos vehículos salen (sin valores)."""
     with conecta() as con, con.cursor() as cur:
         cur.execute("""select table_name, string_agg(column_name || ' (' || data_type || ')', ', ' order by ordinal_position)
                        from information_schema.columns where table_schema = 'public'
                        and table_name in ('cars', 'carconfigs') group by table_name""")
         for t, cols in cur.fetchall():
             print(t, "→", cols)
-    vs = vehiculos_db()
-    print(len(vs), "vehículos")
-    if vs:
-        print(json.dumps(esquema(vs[0]["_estado"]), indent=1, ensure_ascii=False))
+    v = desde_db()
+    print(len(v), "vehículos publicados con posición;", sum(1 for x in v if x["tipo"] == "moto"), "motos;",
+          sum(1 for x in v if not x["enUso"]), "libres")
 
 
 def ocupadas():
@@ -196,10 +194,11 @@ def main():
             print(json.dumps(esquema(vs[0]), indent=1, ensure_ascii=False))
         return
     salida = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "ekiwi.json")
-    vs = vehiculos_invers() if usa_invers else vehiculos_db()
-    oc = ocupadas()
     out, sin_pos = [], 0
-    for v in vs:
+    if not usa_invers:
+        out = desde_db()
+    oc = ocupadas() if usa_invers else None
+    for v in (vehiculos_invers() if usa_invers else []):
         e = v["_estado"]
         lat, lon = posicion(e)
         if lat is None or lon is None:
