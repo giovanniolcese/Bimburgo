@@ -6,12 +6,14 @@ on:
   workflow_dispatch:
     inputs:
       diagnostico:
-        description: "Solo diagnóstico (no sube nada)"
+        description: "Solo diagnóstico (no publica nada)"
         type: boolean
         default: false
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 concurrency:
   group: ekiwi
@@ -21,6 +23,8 @@ jobs:
   ekiwi:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment:
+      name: github-pages
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,19 +33,13 @@ jobs:
       - run: pip install -q "psycopg[binary]"
       - name: Leer vehículos
         env:
-          EKIWI_INVERS_ID: ${{ secrets.EKIWI_INVERS_ID }}
-          EKIWI_INVERS_SECRET: ${{ secrets.EKIWI_INVERS_SECRET }}
-          EKIWI_DB_URL: ${{ secrets.EKIWI_DB_URL }}   # opcional: para saber si está en uso
+          EKIWI_DB_URL: ${{ secrets.EKIWI_DB_URL }}
         run: |
           if [ "${{ inputs.diagnostico }}" = "true" ]; then python3 scripts/ekiwi.py --diagnostico; exit 0; fi
           python3 scripts/ekiwi.py salida/ekiwi.json
-      - name: Subir al servidor
+      - uses: actions/upload-pages-artifact@v3
         if: ${{ !inputs.diagnostico }}
-        env:
-          SFTP_HOST: ${{ secrets.SFTP_HOST }}
-          SFTP_USER: ${{ secrets.SFTP_USER }}
-          SFTP_PASS: ${{ secrets.SFTP_PASS }}
-          EKIWI_DESTINO: ${{ secrets.EKIWI_DESTINO }}   # p. ej. /www/bimburgo/valladolid/data/ekiwi.json
-        run: |
-          sudo apt-get install -y -qq lftp >/dev/null
-          lftp -u "$SFTP_USER","$SFTP_PASS" "sftp://$SFTP_HOST" -e "set sftp:auto-confirm yes; put salida/ekiwi.json -o $EKIWI_DESTINO.tmp; rm -f $EKIWI_DESTINO; mv $EKIWI_DESTINO.tmp $EKIWI_DESTINO; bye"
+        with:
+          path: salida
+      - uses: actions/deploy-pages@v4
+        if: ${{ !inputs.diagnostico }}
